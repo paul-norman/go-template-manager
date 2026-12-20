@@ -5,9 +5,30 @@ Functions dedicated to the parsing of variables embedded in templates (as string
 */
 
 import (
-	"strings"
+	"regexp"
 	"strconv"
+	"strings"
 )
+
+// Regexps used by the variable parser and functions (these never change, so are shared)
+var regexps = map[string]*regexp.Regexp{
+	"findGoDateFormat":			regexp.MustCompile(`06|Jan|Mon|MST|15:04|3:04|04:05|\d ?(PM|pm)`),
+	"findHtmlEntity":			regexp.MustCompile(`&[#a-zA-Z0-9]{0,8};`),
+	"findNumericSlice":		regexp.MustCompile(`\s*([\-\d\.]+)\s*,`),
+	"findBooleanSlice":		regexp.MustCompile(`(?i)\s*(true|false)\s*,`),
+	"findStringSlice":			regexp.MustCompile("\\s*[\"`']{1}(.*?[^\\\\])[\"`']{1}\\s*,"),
+	"findSliceSlice":			regexp.MustCompile(`\s*(\[.*?\])\s*,`),
+	"findBoolBoolMap":			regexp.MustCompile(`(?i)(true|false)\s*:\s*(true|false)\s*,`),
+	"findBoolNumericMap":		regexp.MustCompile(`(?i)(true|false)\s*:\s*([\-\.\d]+)\s*,`),
+	"findBoolStringMap":		regexp.MustCompile("(?i)(true|false)\\s*:\\s*[\"`']{1}(.*?[^\\\\])[\"`']{1}\\s*,"),
+	"findNumericBoolMap":		regexp.MustCompile(`(?i)([\-\.\d]+)\s*:\s*(true|false)\s*,`),
+	"findNumericNumericMap":	regexp.MustCompile(`([\-\.\d]+)\s*:\s*([\-\.\d]+)\s*,`),
+	"findNumericStringMap":	regexp.MustCompile("([\\-\\.\\d]+)\\s*:\\s*[\"`']{1}(.*?[^\\\\])[\"`']{1}\\s*,"),
+	"findStringBoolMap":		regexp.MustCompile("(?i)[\"`']{1}(.*?[^\\\\])[\"`']{1}\\s*:\\s*(true|false)\\s*,"),
+	"findStringNumericMap":	regexp.MustCompile("[\"`']{1}(.*?[^\\\\])[\"`']{1}\\s*:\\s*([\\-\\.\\d]+)\\s*,"),
+	"findStringStringMap":		regexp.MustCompile("[\"`']{1}(.*?[^\\\\])[\"`']{1}\\s*:\\s*[\"`']{1}(.*?[^\\\\])[\"`']{1}\\s*,"),
+	"findSliceMap":			regexp.MustCompile("[\"`']{1}(.*?[^\\\\])[\"`']{1}\\s*:\\s*(\\[.*?\\])\\s*,"),
+}
 
 // Determines a variable's (likely) basic type from a string representation of it
 func getVariableType(value string, b ...string) (string, any) {
@@ -22,22 +43,52 @@ func getVariableType(value string, b ...string) (string, any) {
 		return "slice", nil
 	} else if val, err := strconv.Atoi(value); bias != "float" && err == nil {
 		return "int", val
-	} else if val, err := strconv.ParseFloat(value, 64); err == nil {
+	} else if val, err := strconv.ParseFloat(value, 64); err == nil && strings.ContainsAny(value, "0123456789") {
+		// Words that Go accepts as numbers (e.g. "Infinity") must remain as strings
 		return "float", val
-	} else if val, err := strconv.ParseBool(strings.ToLower(value)); err == nil {
-		return "bool", val
+	} else if lower := strings.ToLower(value); lower == "true" || lower == "false" {
+		return "bool", lower == "true"
 	}
 	
 	return "string", value
+}
+
+// Determines the one type that can hold every value. Mixed integers and floats are floats, other mixtures are strings.
+func getCommonVariableType(values []string) string {
+	common := ""
+	for _, value := range values {
+		typ, _ := getVariableType(value)
+
+		if common == "" || common == typ {
+			common = typ
+		} else if (common == "int" && typ == "float") || (common == "float" && typ == "int") {
+			common = "float"
+		} else {
+			return "string"
+		}
+	}
+
+	return common
+}
+
+// Converts the string representation of a value to a specific type
+func convertVariable[V string|int|float64|bool](value string) V {
+	var converted V
+	switch typed := any(&converted).(type) {
+		case *string:	*typed = value
+		case *int:		*typed, _ = strconv.Atoi(value)
+		case *float64:	*typed, _ = strconv.ParseFloat(value, 64)
+		case *bool:		*typed = strings.ToLower(value) == "true"
+	}
+
+	return converted
 }
 
 // Generic helper to parse supported map type combinations from a map of strings to a map of their actual types
 func parseVariableMap[K string|int|float64|bool, V string|int|float64|bool](values map[string]string) map[K]V {
 	tmp := map[K]V{}
 	for key, val := range values {
-		_, key := getVariableType(key)
-		_, val := getVariableType(val)
-		tmp[key.(K)] = val.(V)
+		tmp[convertVariable[K](key)] = convertVariable[V](val)
 	}
 
 	return tmp
@@ -45,19 +96,9 @@ func parseVariableMap[K string|int|float64|bool, V string|int|float64|bool](valu
 
 // Generic helper to parse supported slice types from a slice of strings to a slice of their actual type
 func parseVariableSlice[V string|int|float64|bool](values []string) []V {
-	t := ""
-	var emptyV V
-	var emptyVInterface any = emptyV
-	if _, ok := emptyVInterface.(int); ok {
-		t = "int"
-	} else if _, ok := emptyVInterface.(float64); ok {
-		t = "float"
-	}
-	
 	tmp := []V{}
 	for _, val := range values {
-		_, v := getVariableType(val, t)
-		tmp = append(tmp, v.(V))
+		tmp = append(tmp, convertVariable[V](val))
 	}
 
 	return tmp
@@ -65,28 +106,22 @@ func parseVariableSlice[V string|int|float64|bool](values []string) []V {
 
 // Generic helper to parse supported nested slice types from a slice of strings to a slice of their actual type
 func parseNestedVariableSlice[V string|int|float64|bool](values []string) [][]V {
-	t := ""
-	var emptyV V
-	var emptyVInterface any = emptyV
-	if _, ok := emptyVInterface.(int); ok {
-		t = "int"
-	} else if _, ok := emptyVInterface.(float64); ok {
-		t = "float"
-	}
-
 	tmp := [][]V{}
 	for _, val := range values {
-		sub := []V{}
-		tmp2 := prepareSlice(val)
-
-		for _, subval := range tmp2 {
-			_, v := getVariableType(subval, t)
-			sub = append(sub, v.(V))
-		}
-		tmp = append(tmp, sub)
+		tmp = append(tmp, parseVariableSlice[V](prepareSlice(val)))
 	}
 
 	return tmp
+}
+
+// Determines whether the keys and / or values of a string representation of a map are in quotes
+func isQuotedMap(value string) (bool, bool) {
+	value = strings.TrimSpace(value[1:len(value) - 1]) + ","
+
+	keys	:= strings.ContainsAny(value[0:1], "\"'`")
+	values	:= regexps["findStringStringMap"].MatchString(value) || regexps["findNumericStringMap"].MatchString(value) || regexps["findBoolStringMap"].MatchString(value)
+
+	return keys, values
 }
 
 // Parses a string representation of a map into string values ready for type detection
@@ -220,8 +255,12 @@ func prepareNumericSlice(value string) []string {
 
 // Parses a string representation of a slice into a slice of string values ready for type detection
 func prepareSlice(value string) []string {
-	value = value[1:len(value) - 1]
+	value = strings.TrimSpace(value[1:len(value) - 1])
 	var values = []string{}
+
+	if len(value) == 0 {
+		return values
+	}
 
 	if value[0:1] == "[" {
 		values = prepareSliceSlice(value)
