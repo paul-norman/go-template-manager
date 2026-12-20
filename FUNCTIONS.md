@@ -2,7 +2,7 @@
 
 All functions in `templateManager` accept their principle argument **last** to allow simple chaining. *Efforts have been made to output clear errors and return suitable empty values rather than cause panics (a problem in several `text/template` functions)*.
 
-Contents: [`add`](#add), [`bool`](#bool), [`capfirst`](#capfirst), [`collection`](#collection), [`concat`](#concat), [`contains`](#contains), [`cut`](#cut), [`date`](#date), [`datetime`](#datetime), [`default`](#default), [`divide`](#divide), [`divideceil`](#divideceil), [`dividefloor`](#dividefloor), [`divisibleby`](#divisibleby), [`dl`](#dl), [`endswith`](#endswith), [`equal`](#equal), [`first`](#first), [`firstof`](#firstof), [`float`](#float), [`formattime`](#formattime), [`gto`](#gto-greater-than), [`gte`](#gte-greater-than-equal), [`htmldecode`](#htmldecode), [`htmlencode`](#htmlencode), [`int`](#int), [`iterable`](#iterable), [`join`](#join), [`jsondecode`](#jsondecode), [`jsonencode`](#jsonencode), [`key`](#key), [`keys`](#keys), [`kind`](#kind), [`last`](#last), [`length`](#length), [`list`](#list), [`lto`](#lto-less-than), [`lte`](#lte-less-than-equal), [`localtime`](#localtime), [`lower`](#lower), [`lpad`](#lpad), [`ltrim`](#ltrim), [`md5`](#md5), [`mktime`](#mktime), [`multiply`](#multiply), [`nl2br`](#nl2br), [`notequal`](#notequal), [`now`](#now), [`ol`](#ol), [`ordinal`](#ordinal), [`paragraph`](#paragraph), [`pluralise`](#pluralise), [`prefix`](#prefix), [`query`](#query), [`random`](#random), [`regexp`](#regexp), [`regexpreplace`](#regexpreplace), [`render`](#render), [`replace`](#replace), [`round`](#round), [`rpad`](#rpad), [`rtrim`](#rtrim), [`sha1`](#sha1), [`sha256`](#sha256), [`sha512`](#sha512), [`split`](#split), [`startswith`](#startswith), [`string`](#string), [`striptags`](#striptags), [`substr`](#substr), [`subtract`](#subtract), [`suffix`](#suffix), [`time`](#time), [`timesince`](#timesince), [`timeuntil`](#timeuntil), [`title`](#title), [`trim`](#trim), [`truncate`](#truncate), [`truncatewords`](#truncatewords), [`type`](#type), [`ul`](#ul), [`upper`](#upper), [`urldecode`](#urldecode), [`urlencode`](#urlencode), [`uuid`](#uuid), [`values`](#values), [`wordcount`](#wordcount), [`wrap`](#wrap), [`year`](#year), [`yesno`](#yesno)
+Contents: [`add`](#add), [`bool`](#bool), [`capfirst`](#capfirst), [`capsentence`](#capsentence), [`chunk`](#chunk), [`collection`](#collection), [`concat`](#concat), [`contains`](#contains), [`cut`](#cut), [`date`](#date), [`datetime`](#datetime), [`default`](#default), [`divide`](#divide), [`divideceil`](#divideceil), [`dividefloor`](#dividefloor), [`divisibleby`](#divisibleby), [`dl`](#dl), [`endswith`](#endswith), [`equal`](#equal), [`filesize`](#filesize), [`first`](#first), [`firstof`](#firstof), [`float`](#float), [`formattime`](#formattime), [`gto`](#gto-greater-than), [`gte`](#gte-greater-than-equal), [`htmldecode`](#htmldecode), [`htmlencode`](#htmlencode), [`int`](#int), [`iterable`](#iterable), [`join`](#join), [`jsondecode`](#jsondecode), [`jsonencode`](#jsonencode), [`key`](#key), [`keys`](#keys), [`kind`](#kind), [`last`](#last), [`length`](#length), [`list`](#list), [`lto`](#lto-less-than), [`lte`](#lte-less-than-equal), [`localtime`](#localtime), [`lower`](#lower), [`lpad`](#lpad), [`ltrim`](#ltrim), [`max`](#max), [`md5`](#md5), [`min`](#min), [`mktime`](#mktime), [`multiply`](#multiply), [`naturaltime`](#naturaltime), [`nl2br`](#nl2br), [`notequal`](#notequal), [`now`](#now), [`numberformat`](#numberformat), [`ol`](#ol), [`ordinal`](#ordinal), [`paragraph`](#paragraph), [`pluralise`](#pluralise), [`prefix`](#prefix), [`query`](#query), [`random`](#random), [`regexp`](#regexp), [`regexpreplace`](#regexpreplace), [`render`](#render), [`repeat`](#repeat), [`replace`](#replace), [`reverse`](#reverse), [`round`](#round), [`rpad`](#rpad), [`rtrim`](#rtrim), [`sha1`](#sha1), [`sha256`](#sha256), [`sha512`](#sha512), [`shuffle`](#shuffle), [`slugify`](#slugify), [`sort`](#sort), [`split`](#split), [`startswith`](#startswith), [`string`](#string), [`striptags`](#striptags), [`substr`](#substr), [`subtract`](#subtract), [`suffix`](#suffix), [`time`](#time), [`timesince`](#timesince), [`timeuntil`](#timeuntil), [`title`](#title), [`trim`](#trim), [`truncate`](#truncate), [`truncatewords`](#truncatewords), [`type`](#type), [`ul`](#ul), [`unique`](#unique), [`upper`](#upper), [`urldecode`](#urldecode), [`urlencode`](#urlencode), [`uuid`](#uuid), [`values`](#values), [`wordcount`](#wordcount), [`wrap`](#wrap), [`year`](#year), [`yesno`](#yesno)
 
 ## `add`
 
@@ -103,6 +103,37 @@ Returns a new variable of the original `value` data type.
 ```django
 {{ capfirst "this string. has two sentences." }}
 <!-- This string. has two sentences. -->
+```
+
+## `capsentence`
+
+```go
+func capsentence[T any](value T) T
+```
+
+Capitalises the first letter of every sentence. Does not alter any other letters or HTML tags. If `value` is a slice, array or map it will apply this conversion to any string elements that they contain.
+
+Returns a new variable of the original `value` data type.
+
+```django
+{{ capsentence "hello there. how are you?" }}
+<!-- Hello there. How are you? -->
+```
+
+## `chunk`
+
+```go
+func chunk[T any](size int, value []T) [][]T
+```
+
+Splits a list into smaller lists that each contain up to `size` items, which is useful for grids. The last may contain fewer.
+
+```django
+<!-- .Test is []int{1, 2, 3, 4, 5} -->
+{{ range chunk 2 .Test }}
+	<div class="row">{{ range . }}<div>{{ . }}</div>{{ end }}</div>
+{{ end }}
+<!-- Three rows: 1 and 2, 3 and 4, 5 -->
 ```
 
 ## `collection`
@@ -515,6 +546,21 @@ Tests whether any number of variables are equal. A safer alternative *(no panics
 ```
 
 *(N.B. If [`OverloadFunctions()`](README.md#overloading-texttemplate-functions) has been used, this function will also replace the built in [`eq`](BASICS.md#eq) function)*
+
+## `filesize`
+
+```go
+func filesize(size int) string
+func filesize(decimals int, size int) string
+```
+
+Displays a number of bytes as a file size, where 1 KB is 1024 bytes. Uses up to 1 decimal place by default. If `size` is a slice, array or map every item is converted.
+
+```django
+{{ filesize 500 }} <!-- 500 bytes -->
+{{ filesize 2516582 }} <!-- 2.4 MB -->
+{{ 1300000 | filesize 2 }} <!-- 1.24 MB -->
+```
 
 ## `first`
 
@@ -958,6 +1004,21 @@ Returns a new variable of the original `value` data type.
 <!-- This string. Has TWO sentences. -->
 ```
 
+## `max`
+
+```go
+func max(values ...any) any
+```
+
+Returns the largest of any number of values. Any lists passed in are searched too, and unset values are ignored.
+
+```django
+<!-- .Test is []int{3, 10, 2} -->
+{{ max 1 2.5 }} <!-- 2.5 -->
+{{ max .Test }} <!-- 10 -->
+{{ .Price | max 0 }} <!-- Never less than 0 -->
+```
+
 ## `md5`
 
 ```go
@@ -969,6 +1030,21 @@ The `md5` function creates an MD5 hash for whatever variable is passed to it. Si
 ```django
 {{ md5 "anything" }}
 <!-- f0e166dc34d14d6c228ffac576c9a43c -->
+```
+
+## `min`
+
+```go
+func min(values ...any) any
+```
+
+Returns the smallest of any number of values. Any lists passed in are searched too, and unset values are ignored.
+
+```django
+<!-- .Test is []int{3, 10, 2} -->
+{{ min 1 2.5 }} <!-- 1 -->
+{{ min .Test }} <!-- 2 -->
+{{ .Percentage | min 100 }} <!-- Never more than 100 -->
 ```
 
 ## `mktime`
@@ -1040,6 +1116,20 @@ Multiplies the `value` by the `multiplier`. If `value` is a slice, array or map 
 {{ multiply "string" .Test }} <!-- ["first": 10, "second": 20] -->
 ```
 
+## `naturaltime`
+
+```go
+func naturaltime(time any) string
+```
+
+Describes a time in relation to now. Accepts a `time.Time`, a unix timestamp or a string in `time.RFC3339` format.
+
+```django
+{{ naturaltime .Created }} <!-- 3 hours ago -->
+{{ naturaltime .Expires }} <!-- in 2 days -->
+{{ now | naturaltime }} <!-- just now -->
+```
+
 ## `nl2br`
 
 ```go
@@ -1088,6 +1178,23 @@ Returns the current `time.Time` value.
 
 ```django
 {{ now | localtime "PST" | formattime "d/m/y H:i:s" }}
+```
+
+## `numberformat`
+
+```go
+func numberformat(value any) string
+func numberformat(decimals int, value any) string
+func numberformat(decimals int, point string, value any) string
+func numberformat(decimals int, point string, thousands string, value any) string
+```
+
+Formats numbers for display by separating the thousands. The number of decimal places, the decimal point and the thousands separator may all be customised. If `value` is a slice, array or map every item is converted.
+
+```django
+{{ numberformat 1234567 }} <!-- 1,234,567 -->
+{{ numberformat 2 1234.5 }} <!-- 1,234.50 -->
+{{ 1234.5 | numberformat 2 "," "." }} <!-- 1.234,50 -->
 ```
 
 ## `ol`
@@ -1330,6 +1437,20 @@ This function is mainly used with [components](COMPONENTS.md#passing-data-to-com
 <!-- Template content here -->
 ```
 
+## `repeat`
+
+```go
+func repeat[T any](count int, value T) T
+```
+
+Repeats a string `count` times. If `value` is a slice, array or map it will apply this conversion to any string elements that they contain.
+
+Returns a new variable of the original `value` data type.
+
+```django
+{{ repeat 3 "ab" }} <!-- ababab -->
+```
+
 ## `replace`
 
 ```go
@@ -1344,6 +1465,21 @@ Returns a new variable of the original `value` data type.
 ```django
 {{ replace "find", "replace", "test find string where find is replaced" }}
 <!-- test replace string where replace is replaced -->
+```
+
+## `reverse`
+
+```go
+func reverse[T any](value T) T
+```
+
+Reverses the order of a list, or the characters of a string.
+
+```django
+<!-- .Test is []int{3, 10, 2} -->
+{{ reverse .Test }} <!-- [2 10 3] -->
+{{ .Test | sort | reverse }} <!-- [10 3 2] -->
+{{ reverse "abc" }} <!-- cba -->
 ```
 
 ## `round`
@@ -1437,6 +1573,49 @@ The `sha512` function creates a SHA512 hash for whatever variable is passed to i
 ```django
 {{ sha512 "anything" }}
 <!-- cc27d84e5fdb68439143b6143f80ba4021e4b05380ba412b3652d56ec5ef86824da18eae36caab4a2f2aaddef32dea3058848c75f3415a0ea664d847d8e94b94 -->
+```
+
+## `shuffle`
+
+```go
+func shuffle[T any](value []T) []T
+```
+
+Returns the items of a list in a random order. The original list is not altered.
+
+```django
+{{ range shuffle .Quotes }}<p>{{ . }}</p>{{ end }}
+```
+
+## `slugify`
+
+```go
+func slugify(value any) string
+```
+
+Converts text into a form that is suitable for URLs and HTML ids. Accents are removed from Latin letters, and letters from other alphabets are kept. If `value` is a slice, array or map every item is converted.
+
+```django
+{{ slugify "Crème Brûlée & Friends!" }} <!-- creme-brulee-friends -->
+```
+
+## `sort`
+
+```go
+func sort(value any) any
+func sort(field string, value any) any
+```
+
+Sorts a list from lowest to highest. Text is sorted alphabetically *(ignoring case)* and empty values are always placed last. If the list contains maps or structs, the name of the `field` to sort them by can be passed first. The original list is not altered.
+
+```django
+<!-- .Test is []int{3, 10, 2} -->
+{{ sort .Test }} <!-- [2 3 10] -->
+{{ .Test | sort | reverse }} <!-- [10 3 2] -->
+
+{{ range sort "Name" .People }}
+	{{ .Name }}
+{{ end }}
 ```
 
 ## `split`
@@ -1812,6 +1991,19 @@ Other data types will just return a string representation of themselves.
 		</ul>
 	</li>
 </ul>
+```
+
+## `unique`
+
+```go
+func unique[T any](value []T) []T
+```
+
+Removes any repeated items from a list. The first of each is kept.
+
+```django
+<!-- .Test is []int{3, 10, 3} -->
+{{ unique .Test }} <!-- [3 10] -->
 ```
 
 ## `upper`

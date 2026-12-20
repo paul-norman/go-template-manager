@@ -794,6 +794,7 @@ func (tm *TemplateManager) configureNewTemplate(tmpl *Template) *Template {
 			return buf.String(), nil
 		},
 		// Used by components, so must exist even if the standard functions are removed or renamed
+		blankFunction:			blankIfMissing,
 		"component_collection":	collection,
 		"component_content":	newComponentContent,
 		"component_list":		list,
@@ -817,6 +818,10 @@ func (tm *TemplateManager) addTemplate(path string, name string, directory strin
 		if err != nil {
 			return err
 		}
+	}
+
+	if tm.missingKey == "zero" {
+		tmpl.HideMissingValues()
 	}
 
 	return nil
