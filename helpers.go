@@ -96,7 +96,7 @@ func divideHelper(roundMethod reflect.Value, divisor reflect.Value, value reflec
 A helper that converts Python and PHP date formats to Go format
 */
 func dateFormatHelper(date string) string {
-	if !strings.Contains(date, "06") {
+	if !regexps["findGoDateFormat"].MatchString(date) {
 
 		// Convenience formats
 
@@ -272,9 +272,17 @@ func recursiveHelper(input reflect.Value, call reflect.Value, arguments ...refle
 }
 
 /*
-Simple helper to perform the logic for ul, ol and dl functions
+Converts a simple value to its default string representation
 */
-func listHelper(value reflect.Value, tag string) (string, error) {
+func formatValue(value reflect.Value) string {
+	return fmt.Sprintf("%v", value)
+}
+
+/*
+Simple helper to perform the logic for ul, ol and dl functions.
+The `format` function converts each individual value into a string.
+*/
+func listHelper(value reflect.Value, tag string, format func(reflect.Value) string) (string, error) {
 	sig := tag + "(value any, tag string)"
 
 	value = reflectHelperUnpackInterface(value)
@@ -293,11 +301,11 @@ func listHelper(value reflect.Value, tag string) (string, error) {
 	switch value.Kind() {
 		case reflect.String, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64, reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, 
 		reflect.Uint64, reflect.Float32, reflect.Float64, reflect.Bool:
-			return fmt.Sprintf("%v", value), nil
+			return format(value), nil
 		case reflect.Array, reflect.Slice:
 			list += "<" + tag + ">"
 			for i := 0; i < value.Len(); i++ {
-				recurse, _ := listHelper(value.Index(i), tag)
+				recurse, _ := listHelper(value.Index(i), tag, format)
 				list += "<" + li + ">" + recurse + "</" + li + ">"
 			}
 			list += "</" + tag + ">"
@@ -307,20 +315,20 @@ func listHelper(value reflect.Value, tag string) (string, error) {
 			if err == nil {
 				for i := 0; i < keys.Len(); i++ {
 					if tag == "dl" {
-						recurse, _ := listHelper(keys.Index(i), tag)
+						recurse, _ := listHelper(keys.Index(i), tag, format)
 						list += "<dt>" + recurse + "</dt>"
 					}
-					recurse, _ := listHelper(value.MapIndex(keys.Index(i)), tag)
+					recurse, _ := listHelper(value.MapIndex(keys.Index(i)), tag, format)
 					list += "<" + li + ">" + recurse + "</" + li + ">"
 				}
 			} else {
 				iter := value.MapRange()
 				for iter.Next() {
 					if tag == "dl" {
-						recurse, _ := listHelper(iter.Key(), tag)
+						recurse, _ := listHelper(iter.Key(), tag, format)
 						list += "<dt>" + recurse + "</dt>"
 					}
-					recurse, _ := listHelper(iter.Value(), tag)
+					recurse, _ := listHelper(iter.Value(), tag, format)
 					list += "<" + li + ">" + recurse + "</" + li + ">"
 				}	
 			}

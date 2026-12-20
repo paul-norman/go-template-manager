@@ -25,20 +25,19 @@ package templateManager
 import (
 	"bytes"
 	"embed"
+	"errors"
 	"fmt"
+	HT "html/template"
 	"io"
 	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
-	"strconv"
 	"sync"
-
-	"golang.org/x/exp/slices"
-	"github.com/google/uuid"
 
 	"github.com/paul-norman/go-template-manager/fsWalk"
 )
@@ -47,7 +46,8 @@ import (
 type TemplateManager struct {
 	templateType			string
 	templates 				map[string]*Template
-	params					map[string]map[string]any
+	params					map[string]map[string]any // Set in Go via `AddParam`
+	templateParams			map[string]map[string]any // Set in the template files via `var`
 	descendants				map[string][]string
 	componentDirectories	[]string
 	components				map[string]string
@@ -59,6 +59,7 @@ type TemplateManager struct {
 	excludedDirectories		[]string
 	functions				map[string]any
 	missingKey				string
+	regexps					map[string]*regexp.Regexp // Depend upon the delimiters, so are unique to each instance
 	mutex					sync.RWMutex
 	debug					bool
 	reload					bool
@@ -68,15 +69,13 @@ type TemplateManager struct {
 // Convenience type allowing any variables types to be passed in
 type Params map[string]any
 
-// Allow regexps to be pre-compiled
-var regexps map[string]*regexp.Regexp
-
 // Creates a new `TemplateManager` struct instance
 func Init(directory string, extensions ...string) *TemplateManager {
 	templateManager := &TemplateManager{
 		templateType:			"text",
 		templates:				make(map[string]*Template),
 		params:					make(map[string]map[string]any),
+		templateParams:			make(map[string]map[string]any),
 		descendants:			make(map[string][]string),
 		componentDirectories:	[]string{"components"},
 		components:				make(map[string]string),
@@ -92,7 +91,6 @@ func Init(directory string, extensions ...string) *TemplateManager {
 		parsed:					false,
 	}
 
-	initRegexps()
 	templateManager.initRegexps()
 	templateManager.addDefaultFunctions()
 
@@ -194,10 +192,11 @@ func (tm *TemplateManager) AddComponentDirectories(directories []string) *Templa
 // Adds a directory that contains components.
 // (Must be within the templates directory)
 func (tm *TemplateManager) AddComponentDirectory(directory string) *TemplateManager {
+	tm.mutex.Lock()
+	defer tm.mutex.Unlock()
+
 	if !slices.Contains(tm.componentDirectories, directory) {
-		tm.mutex.Lock()
 		tm.componentDirectories = append(tm.componentDirectories, directory)
-		tm.mutex.Unlock()
 	}
 
 	return tm
@@ -205,10 +204,13 @@ func (tm *TemplateManager) AddComponentDirectory(directory string) *TemplateMana
 
 // Adds a single variable (`name`) with value `value` that will always be available in the `templateName` template
 func (tm *TemplateManager) AddParam(templateName string, name string, value any) *TemplateManager {
+	tm.mutex.Lock()
+	defer tm.mutex.Unlock()
+
 	if _, ok := tm.params[templateName]; !ok {
 		tm.params[templateName] = make(Params)
 	}
-	
+
 	tm.params[templateName][name] = value
 
 	return tm
@@ -225,8 +227,12 @@ func (tm *TemplateManager) AddParams(templateName string, params Params) *Templa
 
 // Sets the delimiters used by `text/template` (Default: "{{" and "}}")
 func (tm *TemplateManager) Delimiters(left string, right string) *TemplateManager {
+	tm.mutex.Lock()
+	defer tm.mutex.Unlock()
+
 	tm.delimiterLeft	= left
 	tm.delimiterRight	= right
+	tm.initRegexps()
 
 	return tm
 }
@@ -235,8 +241,10 @@ func (tm *TemplateManager) Delimiters(left string, right string) *TemplateManage
 func (tm *TemplateManager) Debug(debug bool) *TemplateManager {
 	tm.debug = debug
 
-	consoleErrors	= true
-	consoleWarnings	= true
+	if debug {
+		consoleErrors	= true
+		consoleWarnings	= true
+	}
 
 	return tm
 }
@@ -256,10 +264,11 @@ func (tm *TemplateManager) ExcludeDirectories(directories []string) *TemplateMan
 // This does not prevent files in this directory from being included via `template`.
 // Typically, directories containing base layouts and partials should be excluded.
 func (tm *TemplateManager) ExcludeDirectory(directory string) *TemplateManager {
+	tm.mutex.Lock()
+	defer tm.mutex.Unlock()
+
 	if !slices.Contains(tm.excludedDirectories, directory) {
-		tm.mutex.Lock()
 		tm.excludedDirectories = append(tm.excludedDirectories, directory)
-		tm.mutex.Unlock()
 	}
 
 	return tm
@@ -297,13 +306,20 @@ func (tm *TemplateManager) Parse() error {
 		logWarning("Parsing all components...")
 	}
 
-	tm.parseComponents()
+	// Discard anything left by a previous attempt that failed
+	tm.templates		= make(map[string]*Template)
+	tm.templateParams	= make(map[string]map[string]any)
+	tm.descendants		= make(map[string][]string)
+	tm.components		= make(map[string]string)
+
+	err := tm.parseComponents()
+	if err != nil {
+		return err
+	}
 
 	if tm.debug {
 		logWarning("Parsing all templates...")
 	}
-
-	var err error
 
 	walk := func(path string, info fs.DirEntry, err error) error {
 		if err != nil || info == nil {
@@ -355,7 +371,9 @@ func (tm *TemplateManager) Parse() error {
 
 // Enable re-rebuilding of the template bundle upon every page load (for development)
 func (tm *TemplateManager) Reload(reload bool) *TemplateManager {
+	tm.mutex.Lock()
 	tm.reload = reload
+	tm.mutex.Unlock()
 
 	return tm
 }
@@ -381,15 +399,11 @@ func (tm *TemplateManager) RemoveComponentDirectories(directories []string) *Tem
 
 // Removes a directory that contains components from component parsing.
 func (tm *TemplateManager) RemoveComponentDirectory(directory string) *TemplateManager {
-	if slices.Contains(tm.componentDirectories, directory) {
-		tm.mutex.Lock()
-		for k, v := range tm.componentDirectories {
-			if v == directory {
-				tm.componentDirectories = append(tm.componentDirectories[:k], tm.componentDirectories[k + 1:]...)
-				break
-			}
-		}
-		tm.mutex.Unlock()
+	tm.mutex.Lock()
+	defer tm.mutex.Unlock()
+
+	if index := slices.Index(tm.componentDirectories, directory); index >= 0 {
+		tm.componentDirectories = slices.Delete(tm.componentDirectories, index, index + 1)
 	}
 
 	return tm
@@ -397,9 +411,11 @@ func (tm *TemplateManager) RemoveComponentDirectory(directory string) *TemplateM
 
 // Removes a directory that was previously excluded to allow it to feature in the build scanning process (which only wants entry files).
 func (tm *TemplateManager) RemoveExcludedDirectory(directory string) *TemplateManager {
-	if slices.Contains(tm.excludedDirectories, directory) {
-		index := slices.Index(tm.excludedDirectories, directory)
-		tm.excludedDirectories = append(tm.excludedDirectories[:index], tm.excludedDirectories[index + 1:]...)
+	tm.mutex.Lock()
+	defer tm.mutex.Unlock()
+
+	if index := slices.Index(tm.excludedDirectories, directory); index >= 0 {
+		tm.excludedDirectories = slices.Delete(tm.excludedDirectories, index, index + 1)
 	}
 
 	return tm
@@ -439,11 +455,12 @@ func (tm *TemplateManager) RemoveOverloadFunctions() *TemplateManager {
 
 // Allows any `TemplateManager` function to be renamed
 func (tm *TemplateManager) RenameFunction(current string, new string) *TemplateManager {
+	tm.mutex.Lock()
+	defer tm.mutex.Unlock()
+
 	if fn, ok := tm.functions[current]; ok {
-		tm.mutex.Lock()
-		tm.functions[new] = fn
 		delete(tm.functions, current)
-		tm.mutex.Unlock()
+		tm.functions[new] = fn
 	}
 
 	return tm
@@ -459,40 +476,21 @@ func (tm *TemplateManager) RenameFunctions(functions map[string]string) *Templat
 }
 
 // Executes a single template (`name`)
+// Nothing is written to `writer` if an error occurs, and any error that prevents rendering is always returned.
 func (tm *TemplateManager) Render(name string, params Params, writer io.Writer) error {
-	if ! tm.parsed {
-		err := tm.Parse()
-		if err != nil {
-			err = logError(err.Error())
-			return err
-		}
-	}
-
-	if tm.reload {
-		err := tm.reParseIndividualTemplate(tm.directory + "/" + name)
-		if err != nil {
-			err = logError(err.Error())
-			return err
-		}
-	}
-
-	tmpl, err := tm.find(name)
+	tmpl, params, err := tm.prepareRender(name, params)
 	if err != nil {
-		err = logError(err.Error())
-		return err
+		return logFatal(err)
 	}
 
-	params = tm.buildParams(name, params)
-	
 	buf := &bytes.Buffer{}
 	err = tmpl.Execute(buf, params)
 	if err != nil {
-		err = logError("FATAL: " + err.Error())
-		return err
+		return logFatal(fmt.Errorf("FATAL: %w", err))
 	}
 
-	buf.WriteTo(writer)
-	return nil
+	_, err = buf.WriteTo(writer)
+	return err
 }
 
 // Sets whether `TemplateManager` should use the `text/template` package or the `html/template` package
@@ -507,6 +505,39 @@ func (tm *TemplateManager) TemplateEngine(engine string) *TemplateManager {
 	}
 
 	return tm
+}
+
+// Finds the template bundle and all parameters required by `Render` (parsing the files first if necessary)
+func (tm *TemplateManager) prepareRender(name string, params Params) (*Template, Params, error) {
+	tm.mutex.RLock()
+	parsed, reload := tm.parsed, tm.reload
+	tm.mutex.RUnlock()
+
+	if !parsed {
+		err := tm.Parse()
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+
+	if reload {
+		tm.mutex.Lock()
+		err := tm.reParseIndividualTemplate(tm.directory + "/" + name)
+		tm.mutex.Unlock()
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+
+	tm.mutex.RLock()
+	defer tm.mutex.RUnlock()
+
+	tmpl, err := tm.find(name)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return tmpl, tm.buildParams(name, params), nil
 }
 
 // Adds the default functions to the `TemplateManager` instance
@@ -534,14 +565,31 @@ func (tm *TemplateManager) buildParams(name string, params Params) Params {
 		descendants = append(descendants, dependencies...)
 	}
 
+	// Copied so that the caller's own map is never altered
+	merged := make(Params, len(params))
+	for key, value := range params {
+		merged[key] = value
+	}
+
 	for _, descendant := range descendants {
-		if templateParams, ok := tm.params[descendant]; ok {
-			for key, value := range templateParams {
-				if _, ok := params[key]; !ok {
-					params[key] = value
-				}
+		for key, value := range tm.getFileParams(descendant) {
+			if _, ok := merged[key]; !ok {
+				merged[key] = value
 			}
 		}
+	}
+
+	return merged
+}
+
+// Gets all variables assigned to a single file. Those set in the file itself take priority over those set in Go.
+func (tm *TemplateManager) getFileParams(name string) map[string]any {
+	params := make(map[string]any)
+	for key, value := range tm.params[name] {
+		params[key] = value
+	}
+	for key, value := range tm.templateParams[name] {
+		params[key] = value
 	}
 
 	return params
@@ -561,38 +609,17 @@ func (tm *TemplateManager) find(file string) (*Template, error) {
 	return nil, fmt.Errorf("template %s not found", file) 
 }
 
-// Initialises all regexps required for detected components
-func (tm *TemplateManager) initComponentRegexps() {
-	if len(tm.components) > 0 {
-		findGeneratedDefines, _		:= regexp.Compile(`(?s)` + tm.delimiterLeft + `- define "content-([^"]{36})" -` + tm.delimiterRight + `(.+?)` + tm.delimiterLeft + `- end -` + tm.delimiterRight)
-		findCollectionComponents, _	:= regexp.Compile(`(?s)` + tm.delimiterLeft + ` ([^ ]+) x\-(render "[^ ]+-([^"]{36})" \(collection "ComponentUuid" .*?)` + tm.delimiterRight)
-
-		regexps["findGeneratedDefines"]		= findGeneratedDefines
-		regexps["findCollectionComponents"] = findCollectionComponents
-
-		for component := range tm.components {
-			findComponentsDouble, _				:= regexp.Compile(`(?s)<` + component + `(\s+[^>]*)?\s*>(.*?)</` + component + `>`)
-			findComponentsSingle, _				:= regexp.Compile(`(?s)<` + component + `(\s+[^>]*)?\s*>`)
-			findComponentsCollectedDouble, _	:= regexp.Compile(`(?s)<x-` + component + `(\s+[^>]*)?\s*>(.*?)</x-` + component + `>`)
-			findComponentsCollectedSingle, _	:= regexp.Compile(`(?s)<x-` + component + `(\s+[^>]*)?\s*>`)
-
-			regexps[component + "_findComponentsDouble"]			= findComponentsDouble
-			regexps[component + "_findComponentsSingle"]			= findComponentsSingle
-			regexps[component + "_findComponentsCollectedDouble"]	= findComponentsCollectedDouble
-			regexps[component + "_findComponentsCollectedSingle"]	= findComponentsCollectedSingle
-		}
-	}
-}
-
 // Initialises the regexps required by the file scanning
 func (tm *TemplateManager) initRegexps() {
-	findVars, _					:= regexp.Compile("(?s)\\s*" + tm.delimiterLeft + "(?:- )?(?:\\/\\*)?\\s*var\\s*[\"`]{1}\\s*([^\"]+)\\s*[\"`]{1}.*?" + tm.delimiterRight + "\\s*(.*?)\\s*" + tm.delimiterLeft + "\\s*end\\s*(?:\\*\\/)?(?: -)?" + tm.delimiterRight + "\\s*")
-	findExtends, _				:= regexp.Compile("^\\s*" + tm.delimiterLeft + "(?:- )?(?:\\/\\*)?\\s*extends\\s*[\"`]{1}([^\"`]+)[\"`]{1}\\s*(?:\\*\\/)?(?: -)?" + tm.delimiterRight + "\\s*")
-	findTemplates, _			:= regexp.Compile(tm.delimiterLeft + "\\-?\\s*template\\s*[\"`]{1}([^\"`]+)[\"`]{1}.*?\\-?" + tm.delimiterRight)
+	left	:= regexp.QuoteMeta(tm.delimiterLeft)
+	right	:= regexp.QuoteMeta(tm.delimiterRight)
 
-	regexps["findVars"]			= findVars
-	regexps["findExtends"]		= findExtends
-	regexps["findTemplates"]	= findTemplates
+	tm.regexps = map[string]*regexp.Regexp{
+		"findVars":			regexp.MustCompile("(?s)\\s*" + left + "(?:- )?(?:\\/\\*)?\\s*var\\s*[\"`]{1}\\s*([^\"]+)\\s*[\"`]{1}.*?" + right + "\\s*(.*?)\\s*" + left + "\\s*end\\s*(?:\\*\\/)?(?: -)?" + right + "\\s*"),
+		"findExtends":		regexp.MustCompile("^\\s*" + left + "(?:- )?(?:\\/\\*)?\\s*extends\\s*[\"`]{1}([^\"`]+)[\"`]{1}\\s*(?:\\*\\/)?(?: -)?" + right + "\\s*"),
+		"findTemplates":	regexp.MustCompile(left + "\\-?\\s*template\\s*[\"`]{1}([^\"`]+)[\"`]{1}.*?\\-?" + right),
+		"findDefines":		regexp.MustCompile(left + "\\-?\\s*(?:define|block)\\s*[\"`]{1}([^\"`]+)[\"`]{1}"),
+	}
 }
 
 // Re-parses an individual template file (if reload is enabled)
@@ -602,25 +629,24 @@ func (tm *TemplateManager) reParseIndividualTemplate(path string) error {
 		return err
 	}
 
-	tm.params[name]			= make(Params)
-	tm.descendants[name]	= []string{}
+	tm.descendants[name] = []string{}
 
 	if tm.debug {
-		logWarning(fmt.Sprintf("Re-Parsing: %s (Path: %s)\n", name, path))
+		logWarning("Re-Parsing: %s (Path: %s)\n", name, path)
 	}
 
-	tm.templates[name] = tm.configureNewTemplate(NewTemplate(tm.templateType, ""))
-	err = tm.parseFileDependencies(path, name, tm.directory, tm.templates[name])
+	tmpl := tm.configureNewTemplate(NewTemplate(tm.templateType, ""))
+	err = tm.parseFileDependencies(path, name, tm.directory, tmpl)
 	if err != nil {
 		return err
 	}
+	tm.templates[name] = tmpl
 
 	return nil
 }
 
+// Finds all component files. Component directories that don't exist are ignored.
 func (tm *TemplateManager) parseComponents() error {
-	var err error
-
 	walk := func(path string, info fs.DirEntry, err error) error {
 		if err != nil || info == nil {
 			return err
@@ -645,24 +671,22 @@ func (tm *TemplateManager) parseComponents() error {
 	}
 
 	for _, componentDirectory := range tm.componentDirectories {
+		var err error
 		if tm.fileSystem != nil {
 			err = fsWalk.WalkDir(tm.fileSystem, tm.directory + "/" + componentDirectory, walk)
 		} else {
 			err = filepath.WalkDir(tm.directory + "/" + componentDirectory, walk)
 		}
-	}
-
-	tm.initComponentRegexps()
-
-	if err == nil {
-		tm.parsed = true
-
-		if tm.debug {
-			logSuccess("All components parsed and ready to use")
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
 		}
 	}
 
-	return err
+	if tm.debug {
+		logSuccess("All components parsed and ready to use")
+	}
+
+	return nil
 }
 
 // Handles parsing an individual file
@@ -708,7 +732,7 @@ func (tm *TemplateManager) parseFileDependencies(path string, name string, direc
 			descendants = append([]string{name}, dependencies...)
 		}
 		for _, descendant := range descendants {
-			if templateParams, ok := tm.params[descendant]; ok {
+			if templateParams := tm.getFileParams(descendant); len(templateParams) > 0 {
 				vars = vars + fmt.Sprintf("\t\tSet in: %s\n", descendant)
 				keys := []string{}
   
@@ -734,20 +758,46 @@ func (tm *TemplateManager) parseFileDependencies(path string, name string, direc
 func (tm *TemplateManager) configureNewTemplate(tmpl *Template) *Template {
 	tmpl.Delims(tm.delimiterLeft, tm.delimiterRight)
 	tmpl.Option("missingkey=" + tm.missingKey)
-	tmpl.Funcs(tm.functions)
+	if tmpl.Type() == "html" {
+		tmpl.Funcs(getHtmlFunctions(tm.functions))
+	} else {
+		tmpl.Funcs(tm.functions)
+	}
 	tmpl.Funcs(map[string]any {
-		"render": func(name string, args ...any) string {
+		"render": func(template any, args ...any) (any, error) {
 			var data any = nil
 			if len(args) > 0 {
 				data = args[0]
 			}
+
+			name := ""
+			switch typed := template.(type) {
+				case nil:
+					// A component that doesn't wrap anything
+					return "", nil
+				case *componentContent:
+					name = typed.name
+					data = typed.getData(args...)
+				default:
+					name = fmt.Sprint(template)
+			}
+
 			buf := &bytes.Buffer{}
 			err := tmpl.ExecuteTemplate(buf, name, data)
 			if err != nil {
-				return ""
+				return "", logError("render(template string, data any) " + err.Error())
 			}
-			return buf.String()
-        },
+			if tmpl.Type() == "html" {
+				// Already escaped by `html/template`, so must not be escaped again
+				return HT.HTML(buf.String()), nil
+			}
+			return buf.String(), nil
+		},
+		// Used by components, so must exist even if the standard functions are removed or renamed
+		"component_collection":	collection,
+		"component_content":	newComponentContent,
+		"component_list":		list,
+		"component_text":		componentText,
 	})
 
 	return tmpl
@@ -755,7 +805,7 @@ func (tm *TemplateManager) configureNewTemplate(tmpl *Template) *Template {
 
 // Adds the file contents to the bundle
 func (tm *TemplateManager) addTemplate(path string, name string, directory string, tmpl *Template) error {
-	contents, err := tm.getFileContents(path, directory)
+	contents, err := tm.getFileContents(path, directory, nil)
 	if err != nil {
 		return err
 	}
@@ -772,8 +822,13 @@ func (tm *TemplateManager) addTemplate(path string, name string, directory strin
 	return nil
 }
 
-// Reads a file's contents and gets any extended templates too
-func (tm *TemplateManager) getFileContents(path string, directory string) ([]string, error) {
+// Reads a file's contents and gets any extended templates too.
+// `children` holds the files that led to this one by extending it.
+func (tm *TemplateManager) getFileContents(path string, directory string, children []string) ([]string, error) {
+	if slices.Contains(children, path) {
+		return []string{}, fmt.Errorf("template %s cannot extend itself", path)
+	}
+
 	buffer, err := fsWalk.ReadFile(path, tm.fileSystem)
 	if err != nil {
 		return []string{}, err
@@ -781,256 +836,110 @@ func (tm *TemplateManager) getFileContents(path string, directory string) ([]str
 	content  := string(buffer)
 	contents := []string{}
 
-	if regexps["findVars"].MatchString(content) {
-		matches := regexps["findVars"].FindAllStringSubmatch(content, -1)
-		name, _ := cleanPath(path, directory)
+	name, err := cleanPath(path, directory)
+	if err != nil {
+		return []string{}, err
+	}
 
-		for _, match := range matches {
-			content = strings.Replace(content, match[0], "", 1)
-			varName := string(match[1])
-			if _, ok := tm.params[name][varName]; !ok {
-				tm.parseVariable(name, varName, match[2])
-			}
+	// Files may be read many times, so always start afresh in case they have changed
+	tm.templateParams[name] = make(map[string]any)
+	for _, match := range tm.regexps["findVars"].FindAllStringSubmatch(content, -1) {
+		content = strings.Replace(content, match[0], "", 1)
+		if _, ok := tm.templateParams[name][match[1]]; !ok {
+			tm.parseVariable(name, match[1], match[2])
 		}
 	}
 
-	if regexps["findExtends"].MatchString(content) {
-		matches := regexps["findExtends"].FindAllStringSubmatch(content, -1)
-		content = strings.Replace(content, matches[0][0], "", 1)
-		contents, err = tm.getFileContents(directory + "/" + matches[0][1], directory)
+	if match := tm.regexps["findExtends"].FindStringSubmatch(content); match != nil {
+		content = strings.Replace(content, match[0], "", 1)
+		contents, err = tm.getFileContents(directory + "/" + match[1], directory, append(children, path))
 		if err != nil {
 			return []string{}, err
 		}
 	}
 
-	content = tm.parseContentComponents(content, directory)
+	content, defines, err := tm.expandComponents(content, directory, nil, nil)
+	if err != nil {
+		return []string{}, fmt.Errorf("%s: %w", name, err)
+	}
 
-	return append(contents, content), nil
+	return append(contents, defines + content), nil
 }
 
 // Recursively finds all file dependencies
 func (tm *TemplateManager) getFileDependencies(path string, directory string) ([]string, error) {
+	visited	:= map[string]bool{path: true}
+	defined	:= map[string]bool{}
+	missing	:= map[string]error{}
+
+	dependencies, err := tm.scanFileDependencies(path, directory, visited, defined, missing)
+	if err != nil {
+		return []string{}, err
+	}
+
+	// The `template` action may also use blocks that were defined within the files, which have no file of their own
+	found := []string{}
+	for _, dependency := range dependencies {
+		err, isMissing := missing[dependency]
+		if !isMissing {
+			found = append(found, dependency)
+		} else if !defined[dependency] {
+			return []string{}, err
+		}
+	}
+
+	return found, nil
+}
+
+// Finds the dependencies of a single file and then those of each dependency in turn.
+// Each file is only visited once, so templates may safely include themselves.
+func (tm *TemplateManager) scanFileDependencies(path string, directory string, visited map[string]bool, defined map[string]bool, missing map[string]error) ([]string, error) {
 	buffer, err := fsWalk.ReadFile(path, tm.fileSystem)
 	if err != nil {
 		return []string{}, err
 	}
+	content := string(buffer)
+
+	for _, match := range tm.regexps["findDefines"].FindAllStringSubmatch(content, -1) {
+		defined[directory + "/" + match[1]] = true
+	}
+
 	dependencies := []string{}
-
-	if regexps["findExtends"].Match(buffer) {
-		matches := regexps["findExtends"].FindAllSubmatch(buffer, -1)
-		dependencies = append(dependencies, directory + "/" + string(matches[0][1]))
-	}
-
-	if regexps["findTemplates"].Match(buffer) {
-		matches := regexps["findTemplates"].FindAllSubmatch(buffer, -1)
-		for _, match := range matches {
-			dependencies = append(dependencies, directory + "/" + string(match[1]))
+	extends := ""
+	if match := tm.regexps["findExtends"].FindStringSubmatch(content); match != nil {
+		extends = directory + "/" + match[1]
+		if !visited[extends] {
+			visited[extends] = true
+			dependencies = append(dependencies, extends)
 		}
 	}
 
-	tmp := dependencies
-	for _, dependency := range tmp {
-		subDependencies, err := tm.getFileDependencies(dependency, directory)
+	for _, match := range tm.regexps["findTemplates"].FindAllStringSubmatch(content, -1) {
+		dependency := directory + "/" + match[1]
+		if !visited[dependency] {
+			visited[dependency] = true
+			dependencies = append(dependencies, dependency)
+		}
+	}
+
+	for _, dependency := range slices.Clone(dependencies) {
+		subDependencies, err := tm.scanFileDependencies(dependency, directory, visited, defined, missing)
 		if err != nil {
-			return []string{}, err
-		}
-
-		for _, subDependency := range subDependencies {
-			if !slices.Contains(dependencies, subDependency) {
-				dependencies = append(dependencies, subDependency)
+			if dependency == extends {
+				return []string{}, err
 			}
+			missing[dependency] = err
+			continue
 		}
+		dependencies = append(dependencies, subDependencies...)
 	}
-	
+
 	return dependencies, nil
 }
 
-func (tm *TemplateManager) parseContentComponents(content string, directory string) string {
-	if len(tm.components) > 0 {
-		for component, componentPath := range tm.components {
-			if strings.Contains(content, "<" + component) {	
-				matches := [][]string{}
-
-				if regexps[component + "_findComponentsDouble"].MatchString(content) {
-					matches = regexps[component + "_findComponentsDouble"].FindAllStringSubmatch(content, -1)
-				} else {
-					if regexps[component + "_findComponentsSingle"].MatchString(content) {
-						matches = regexps[component + "_findComponentsSingle"].FindAllStringSubmatch(content, -1)
-					}
-				}
-
-				for _, match := range matches {
-					random_id	:= uuid.NewString()
-					find		:= match[0]
-					replace		:= tm.delimiterLeft + ` block "` + componentPath + `-` + random_id + `"`
-					
-					attributes := match[1]
-					tagContent := ""
-					if len(match) > 2 {
-						tagContent = match[2]
-					}
-					
-					replace += ` collection "ComponentUuid" "` + random_id + `" "ComponentContent" "content-` + random_id + `"`
-					if len(attributes) > 0 {
-						attributes := regexps["findAttributes"].FindAllStringSubmatch(attributes, -1)
-						for _, attribute := range attributes {
-							bias := "numeric"
-							if strings.HasPrefix(attribute[2], `"`) {
-								bias = "string"
-							}
-
-							value := strings.Trim(attribute[2], `"`)
-							if bias == "string" {
-								if strings.HasPrefix(value, tm.delimiterLeft) && strings.HasSuffix(value, tm.delimiterRight) {
-									value = strings.TrimRight(strings.TrimLeft(value, tm.delimiterLeft + " "), tm.delimiterRight + " ")
-								} else {
-									value = `"` + value + `"`
-								}
-							}
-
-							replace += ` "` + strings.Trim(attribute[1], " ") + `" ` + value
-						}
-					} else {
-						replace += ` "Null" ""`
-					}
-
-					if len(tagContent) > 0 {
-						// {{- define "content-RANDOM_ID" -}} passed content {{- end -}}
-						tagContent = tm.delimiterLeft + `- define "content-` + random_id + `" -` + tm.delimiterRight + tagContent + tm.delimiterLeft + `- end -` + tm.delimiterRight
-					}
-
-					componentContents, err := tm.getFileContents(directory + "/" + componentPath, directory)
-					if err != nil {
-						continue
-					}
-					componentContent := componentContents[0] // TODO - this is wrong, will fail if extended. Cannot extend?
-
-					replace += ` -` + tm.delimiterRight + componentContent + tm.delimiterLeft + `- end ` + tm.delimiterRight
-
-					content = tagContent + strings.Replace(content, find, replace, 1)
-				}
-			}
-			if strings.Contains(content, "<x-" + component) {	
-				matches := [][]string{}
-
-				if regexps[component + "_findComponentsCollectedDouble"].MatchString(content) {
-					matches = regexps[component + "_findComponentsCollectedDouble"].FindAllStringSubmatch(content, -1)
-				} else {
-					if regexps[component + "_findComponentsCollectedSingle"].MatchString(content) {
-						matches = regexps[component + "_findComponentsCollectedSingle"].FindAllStringSubmatch(content, -1)
-					}
-				}
-				for _, match := range matches {
-					random_id	:= uuid.NewString()
-					find		:= match[0]
-					define		:= tm.delimiterLeft + ` define "` + componentPath + `-` + random_id + `"`
-					
-					attributes := match[1]
-					tagContent := ""
-					if len(match) > 2 {
-						tagContent = match[2]
-					}
-					
-					create := `(collection "ComponentUuid" "` + random_id + `" "ComponentContent" "content-` + random_id + `"`
-					if len(attributes) > 0 {
-						attributes := regexps["findAttributes"].FindAllStringSubmatch(attributes, -1)
-						for _, attribute := range attributes {
-							bias := "numeric"
-							if strings.HasPrefix(attribute[2], `"`) {
-								bias = "string"
-							}
-
-							value := strings.Trim(attribute[2], `"`)
-							if bias == "string" {
-								if strings.HasPrefix(value, tm.delimiterLeft) && strings.HasSuffix(value, tm.delimiterRight) {
-									value = strings.TrimRight(strings.TrimLeft(value, tm.delimiterLeft + " "), tm.delimiterRight + " ")
-								} else {
-									value = `"` + value + `"`
-								}
-							}
-
-							create += ` "` + strings.Trim(attribute[1], " ") + `" ` + value
-						}
-					} else {
-						create += ` "Null" ""`
-					}
-
-					if len(tagContent) > 0 {
-						// {{- define "content-RANDOM_ID" -}} passed content {{- end -}}
-						tagContent = tm.delimiterLeft + `- define "content-` + random_id + `" -` + tm.delimiterRight + tagContent + tm.delimiterLeft + `- end -` + tm.delimiterRight
-					}
-
-					componentContents, err := tm.getFileContents(directory + "/" + componentPath, directory)
-					if err != nil {
-						continue
-					}
-					componentContent := componentContents[0] // TODO - this is wrong, will fail if extended. Cannot extend?
-
-					define += ` -` + tm.delimiterRight + componentContent + tm.delimiterLeft + `- end ` + tm.delimiterRight
-
-					content = tagContent + define + strings.Replace(content, find, tm.delimiterLeft + ` ` + component + ` x-render "` + componentPath + `-` + random_id + `" ` + create + `) ` + tm.delimiterRight, 1)
-				}
-			}
-		}
-
-		// Collect nested components
-		if strings.Contains(content, `x-render "`) {			
-			if regexps["findGeneratedDefines"].MatchString(content) {
-				matches := regexps["findGeneratedDefines"].FindAllStringSubmatch(content, -1)
-				for _, match := range matches {
-					// Individual component content definition to act upon
-					if strings.Contains(match[2], `x-render`) {
-						collectedVars	:= map[string][]string{}
-						wholeDefine		:= match[0]
-						newDefine		:= match[0]
-						defineId		:= match[1]
-						defineContents	:= match[2]
-
-						if regexps["findCollectionComponents"].MatchString(defineContents) {
-							submatches := regexps["findCollectionComponents"].FindAllStringSubmatch(defineContents, -1)
-							for _, submatch := range submatches {
-								wholeComponent	:= submatch[0]
-								componentName	:= submatch[1]
-								componentRender	:= submatch[2]
-
-								if _, ok := collectedVars[componentName]; !ok {
-									collectedVars[componentName] = []string{}
-								}
-								collectedVars[componentName] = append(collectedVars[componentName], strings.Replace(componentRender, `collection "ComponentUuid"`, `collection "ParentUuid" "` + defineId + `" "ParentPosition" ` + strconv.Itoa(len(collectedVars[componentName])) + ` "ComponentUuid"`, 1))
-
-								newDefine = strings.Replace(newDefine, wholeComponent, "", 1)
-							}
-						}
-
-						content = strings.Replace(content, wholeDefine, newDefine, 1)
-
-						// Add collected variables to the parent template definition
-						findParentDefine, _ := regexp.Compile(`(?s)` + tm.delimiterLeft + ` block ".+?-` + defineId + `" (.*?) \-` + tm.delimiterRight)
-						if findParentDefine.MatchString(content) {
-							submatches := findParentDefine.FindAllStringSubmatch(content, -1)
-							for _, submatch := range submatches {
-								wholeMaster	:= submatch[0]
-								collected	:= submatch[1]
-
-								for varName, slice := range collectedVars {
-									collected += ` "` + varName + `" (list`
-									for _, value := range slice {
-										collected += ` (` + value + `)`
-									}
-									collected += `)`
-								}
-								newMaster := strings.Replace(wholeMaster, submatch[1], collected, 1)
-
-								content = strings.Replace(content, wholeMaster, newMaster, 1)
-							}
-						}
-					}
-				}
-			}
-		}
-	}
-
-	return content
+// Sets the value of a variable that was declared in a template file
+func (tm *TemplateManager) setTemplateParam(template string, name string, value any) {
+	tm.templateParams[template][name] = value
 }
 
 // Parses a variable declared in a template file
@@ -1041,10 +950,10 @@ func (tm *TemplateManager) parseVariable(template string, name string, value str
 	switch t {
 		case "map": tm.parseVariableMap(template, name, value)
 		case "slice": tm.parseVariableSlice(template, name, value)
-		case "int": tm.AddParam(template, name, val.(int))
-		case "float": tm.AddParam(template, name, val.(float64))
-		case "bool": tm.AddParam(template, name, val.(bool))
-		case "string": tm.AddParam(template, name, val.(string))
+		case "int": tm.setTemplateParam(template, name, val.(int))
+		case "float": tm.setTemplateParam(template, name, val.(float64))
+		case "bool": tm.setTemplateParam(template, name, val.(bool))
+		case "string": tm.setTemplateParam(template, name, val.(string))
 	}
 }
 
@@ -1054,51 +963,61 @@ func (tm *TemplateManager) parseVariableMap(template string, name string, value 
 	values := prepareMap(value)
 
 	if len(values) == 0 {
-		tm.AddParam(template, name, values)
+		tm.setTemplateParam(template, name, values)
 		return
 	}
 
-	k, v := "", ""
-	for k, v = range values {
-		break
+	keys	:= make([]string, 0, len(values))
+	items	:= make([]string, 0, len(values))
+	for key, item := range values {
+		keys	= append(keys, key)
+		items	= append(items, item)
 	}
 
-	tK, _ := getVariableType(k)
-	tV, _ := getVariableType(v)
+	tK, tV := getCommonVariableType(keys), getCommonVariableType(items)
+
+	// Anything in quotes is always a string, even if it looks like a number
+	quotedKeys, quotedValues := isQuotedMap(value)
+	if quotedKeys {
+		tK = "string"
+	}
+	if quotedValues {
+		tV = "string"
+	}
 
 	switch tK + tV {
 		case "stringstring": 
-			tm.AddParam(template, name, parseVariableMap[string, string](values))
+			tm.setTemplateParam(template, name, parseVariableMap[string, string](values))
 		case "stringint":
-			tm.AddParam(template, name, parseVariableMap[string, int](values))
+			tm.setTemplateParam(template, name, parseVariableMap[string, int](values))
 		case "stringfloat":
-			tm.AddParam(template, name, parseVariableMap[string, float64](values))
+			tm.setTemplateParam(template, name, parseVariableMap[string, float64](values))
 		case "stringbool":
-			tm.AddParam(template, name, parseVariableMap[string, bool](values))
+			tm.setTemplateParam(template, name, parseVariableMap[string, bool](values))
 		case "intstring": 
-			tm.AddParam(template, name, parseVariableMap[int, string](values))
+			tm.setTemplateParam(template, name, parseVariableMap[int, string](values))
 		case "intint":
-			tm.AddParam(template, name, parseVariableMap[int, int](values))
+			tm.setTemplateParam(template, name, parseVariableMap[int, int](values))
 		case "intfloat":
-			tm.AddParam(template, name, parseVariableMap[int, float64](values))
+			tm.setTemplateParam(template, name, parseVariableMap[int, float64](values))
 		case "intbool":
-			tm.AddParam(template, name, parseVariableMap[int, bool](values))
+			tm.setTemplateParam(template, name, parseVariableMap[int, bool](values))
 		case "floatstring": 
-			tm.AddParam(template, name, parseVariableMap[float64, string](values))
+			tm.setTemplateParam(template, name, parseVariableMap[float64, string](values))
 		case "floatint":
-			tm.AddParam(template, name, parseVariableMap[float64, int](values))
+			tm.setTemplateParam(template, name, parseVariableMap[float64, int](values))
 		case "floatfloat":
-			tm.AddParam(template, name, parseVariableMap[float64, float64](values))
+			tm.setTemplateParam(template, name, parseVariableMap[float64, float64](values))
 		case "floatbool":
-			tm.AddParam(template, name, parseVariableMap[float64, bool](values))
+			tm.setTemplateParam(template, name, parseVariableMap[float64, bool](values))
 		case "boolstring": 
-			tm.AddParam(template, name, parseVariableMap[bool, string](values))
+			tm.setTemplateParam(template, name, parseVariableMap[bool, string](values))
 		case "boolint":
-			tm.AddParam(template, name, parseVariableMap[bool, int](values))
+			tm.setTemplateParam(template, name, parseVariableMap[bool, int](values))
 		case "boolfloat":
-			tm.AddParam(template, name, parseVariableMap[bool, float64](values))
+			tm.setTemplateParam(template, name, parseVariableMap[bool, float64](values))
 		case "boolbool":
-			tm.AddParam(template, name, parseVariableMap[bool, bool](values))
+			tm.setTemplateParam(template, name, parseVariableMap[bool, bool](values))
 	}
 }
 
@@ -1109,78 +1028,53 @@ func (tm *TemplateManager) parseVariableSlice(template string, name string, valu
 	values := prepareSlice(value)
 
 	if len(values) == 0 {
-		tm.AddParam(template, name, values)
+		tm.setTemplateParam(template, name, values)
 		return
 	}
 
-	value = values[0]
-	t, _ := getVariableType(value)
+	t		:= getCommonVariableType(values)
+	nested	:= strings.HasPrefix(strings.TrimSpace(value[1:]), "[")
+
+	// Anything in quotes is always a string, even if it looks like a number
+	quoted := strings.ContainsAny(value, "\"'`")
+
+	if nested {
+		nestedValues := []string{}
+		for _, nestedValue := range values {
+			nestedValues = append(nestedValues, prepareSlice(nestedValue)...)
+		}
+
+		nestedType := getCommonVariableType(nestedValues)
+		if quoted {
+			nestedType = "string"
+		}
+
+		switch nestedType {
+			case "int":
+				tm.setTemplateParam(template, name, parseNestedVariableSlice[int](values))
+			case "float":
+				tm.setTemplateParam(template, name, parseNestedVariableSlice[float64](values))
+			case "bool":
+				tm.setTemplateParam(template, name, parseNestedVariableSlice[bool](values))
+			default:
+				tm.setTemplateParam(template, name, parseNestedVariableSlice[string](values))
+		}
+		return
+	}
+
+	if quoted {
+		t = "string"
+	}
 
 	switch t {
-		case "string":
-			tm.AddParam(template, name, values)
 		case "int":
-			tm.AddParam(template, name, parseVariableSlice[int](values))
+			tm.setTemplateParam(template, name, parseVariableSlice[int](values))
 		case "float":
-			tm.AddParam(template, name, parseVariableSlice[float64](values))
+			tm.setTemplateParam(template, name, parseVariableSlice[float64](values))
 		case "bool":
-			tm.AddParam(template, name, parseVariableSlice[bool](values))
-		case "slice":
-			nestedType := "string"
-			if len(values[0]) > 0 {
-				tmp := prepareSlice(values[0])
-				nestedType, _ = getVariableType(tmp[0])
-			}
-
-			switch nestedType {
-				case "int":
-					tm.AddParam(template, name, parseNestedVariableSlice[int](values))
-				case "float":
-					tm.AddParam(template, name, parseNestedVariableSlice[float64](values))
-				case "bool":
-					tm.AddParam(template, name, parseNestedVariableSlice[bool](values))
-				case "string":
-					tm.AddParam(template, name, parseNestedVariableSlice[string](values))
-			}
-	}
-}
-
-func initRegexps() {
-	findHtmlEntity, _ 			:= regexp.Compile(`&[#a-zA-Z0-9]{0,8};`)
-	findAttributes, _			:= regexp.Compile(`(?s)([^=\s]+)\s*=\s*("[^"]+"|[\d\.\-]+)`)
-	findNumericSlice, _			:= regexp.Compile(`\s*([\-\d\.]+)\s*,`)
-	findBooleanSlice, _			:= regexp.Compile(`(?i)\s*(true|false)\s*,`)
-	findStringSlice, _			:= regexp.Compile("\\s*[\"`']{1}(.*?[^\\\\])[\"`']{1}\\s*,")
-	findSliceSlice, _			:= regexp.Compile(`\s*(\[.*?\])\s*,`)
-	findBoolBoolMap, _			:= regexp.Compile(`(?i)(true|false)\s*:\s*(true|false)\s*,`)
-	findBoolNumericMap, _		:= regexp.Compile(`(?i)(true|false)\s*:\s*([\-\.\d]+)\s*,`)
-	findBoolStringMap, _		:= regexp.Compile("(?i)(true|false)\\s*:\\s*[\"`']{1}(.*?[^\\\\])[\"`']{1}\\s*,")
-	findNumericBoolMap, _		:= regexp.Compile(`(?i)([\-\.\d]+)\s*:\s*(true|false)\s*,`)
-	findNumericNumericMap, _	:= regexp.Compile(`([\-\.\d]+)\s*:\s*([\-\.\d]+)\s*,`)
-	findNumericStringMap, _		:= regexp.Compile("([\\-\\.\\d]+)\\s*:\\s*[\"`']{1}(.*?[^\\\\])[\"`']{1}\\s*,")
-	findStringBoolMap, _		:= regexp.Compile("(?i)[\"`']{1}(.*?[^\\\\])[\"`']{1}\\s*:\\s*(true|false)\\s*,")
-	findStringNumericMap, _		:= regexp.Compile("[\"`']{1}(.*?[^\\\\])[\"`']{1}\\s*:\\s*([\\-\\.\\d]+)\\s*,")
-	findStringStringMap, _		:= regexp.Compile("[\"`']{1}(.*?[^\\\\])[\"`']{1}\\s*:\\s*[\"`']{1}(.*?[^\\\\])[\"`']{1}\\s*,")
-	findSliceMap, _				:= regexp.Compile("[\"`']{1}(.*?[^\\\\])[\"`']{1}\\s*:\\s*(\\[.*?\\])\\s*,")
-
-	regexps = map[string]*regexp.Regexp{
-		"findHtmlEntity":			findHtmlEntity,
-		"findAttributes":			findAttributes,
-
-		"findNumericSlice":			findNumericSlice,
-		"findBooleanSlice":			findBooleanSlice,
-		"findStringSlice":			findStringSlice,
-		"findSliceSlice":			findSliceSlice,
-		"findBoolBoolMap":			findBoolBoolMap,
-		"findBoolNumericMap":		findBoolNumericMap,
-		"findBoolStringMap":		findBoolStringMap,
-		"findNumericBoolMap":		findNumericBoolMap, 
-		"findNumericNumericMap":	findNumericNumericMap,
-		"findNumericStringMap":		findNumericStringMap,
-		"findStringBoolMap":		findStringBoolMap, 
-		"findStringNumericMap":		findStringNumericMap,
-		"findStringStringMap":		findStringStringMap,
-		"findSliceMap":				findSliceMap,
+			tm.setTemplateParam(template, name, parseVariableSlice[bool](values))
+		default:
+			tm.setTemplateParam(template, name, values)
 	}
 }
 

@@ -96,7 +96,7 @@ var tm = templateManager.Init("templates", ".html", ".htm")
 
 //go:embed templates/*
 var embeddedTemplates embed.FS
-var tm = templateManager.InitEmbed(embeddedTemplates, ".html", ".htm")
+var tm = templateManager.InitEmbed(embeddedTemplates, "templates", ".html", ".htm")
 ```
 
 During parsing, `templateManager` only needs to know about the location of the "entry" template files as it will scan each for its dependencies. It is therefore best that it does not know about layout files, partials or components and these should be kept separate and excluded from parsing:
@@ -130,6 +130,8 @@ Templates may be rendered with either the `text/template` package *(default)* or
 ```go
 tm.TemplateEngine("html")
 ```
+
+**The default `text` engine does not escape anything**, so it is ideal for plain text or content that you trust. If your pages display anything submitted by users, choose the `html` engine, which escapes it automatically.
 
 ### Delimiters
 
@@ -212,11 +214,11 @@ TM.SetDefaultDatetimeFormat("d/m/Y H:i")
 TM.SetDefaultTimeFormat("H:i")
 
 // Sets the default timezone `time.Location` used by date / time functions (default: UTC)
-location, _ := time.LoadLocation("ICT")
+location, _ := time.LoadLocation("Asia/Bangkok")
 TM.SetTimezoneLocation(location)
 
 // Sets the default timezone location used by date / time functions from a string (default: UTC)
-TM.SetTimezoneLocationString("ICT")
+TM.SetTimezoneLocationString("Asia/Bangkok")
 
 // Sets the default timezone location used by date / time functions to a fixed numeric offset (default: UTC)
 TM.SetTimezoneFixed("ICT", 7 * 60 * 60) // UTC +7
@@ -373,7 +375,7 @@ tm.AddParams("layout/public.html", templateManager.Params{"MyInt": 123, "MyFloat
 
 this way, all files that extend that layout will have these variables.
 
-**N.B. This method has a lower precedence in the hierarchy than defining variables directly into the template files *(and at `Render()` time)* and the same variables defined there will override these.**
+**N.B. This method has a lower precedence in the hierarchy than defining variables directly into the same template file *(and at `Render()` time)* and the same variables defined there will override these.** The usual load depth hierarchy still applies between files, so a variable attached to an entry template will override one defined in its layout.
 
 ## Creating Functions
 

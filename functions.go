@@ -8,14 +8,16 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"math/rand"
+	"math/rand/v2"
 	"net/url"
 	"reflect"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/grokify/html-strip-tags-go" // => strip
 	"github.com/google/uuid"
@@ -480,10 +482,8 @@ func defaultVal(def reflect.Value, test reflect.Value) (reflect.Value, error) {
 			}
 		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64, reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, 
 		reflect.Uint64, reflect.Float32, reflect.Float64:
-			if integer, err := reflectHelperConvertToInt(test); err == nil {
-				if integer != 0 {
-					return test, nil
-				}
+			if number, err := reflectHelperConvertToFloat64(test); err == nil && number != 0 {
+				return test, nil
 			}
 		case reflect.Struct:
 			if !reflectHelperIsEmptyStruct(test) {
@@ -565,7 +565,7 @@ Converts slices, arrays or maps into an HTML definition list.
 For maps this will use the keys as the dt elements.
 */
 func dl(value reflect.Value) (string, error) {
-	return listHelper(value, "dl")
+	return listHelper(value, "dl", formatValue)
 }
 
 /*
@@ -641,8 +641,14 @@ func equal(values ...reflect.Value) (bool, error) {
 						return false, nil
 					}
 				case reflect.Array, reflect.Slice:
-					if !reflect.DeepEqual(value.Slice(0, value.Len() - 1).Interface(), values[i - 1].Slice(0, values[i - 1].Len() - 1).Interface()) {
+					// Compared by item so that slices may equal arrays
+					if value.Len() != values[i - 1].Len() {
 						return false, nil
+					}
+					for j := 0; j < value.Len(); j++ {
+						if !reflect.DeepEqual(value.Index(j).Interface(), values[i - 1].Index(j).Interface()) {
+							return false, nil
+						}
 					}
 				case reflect.Map, reflect.Struct:
 					if !reflect.DeepEqual(value.Interface(), values[i - 1].Interface()) {
@@ -741,10 +747,8 @@ func firstOf(values ...reflect.Value) (reflect.Value, error) {
 				}
 			case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64, reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, 
 			reflect.Uint64, reflect.Float32, reflect.Float64:
-				if integer, err := reflectHelperConvertToInt(value); err == nil {
-					if integer != 0 {
-						return value, nil
-					}
+				if number, err := reflectHelperConvertToFloat64(value); err == nil && number != 0 {
+					return value, nil
 				}
 		}
 	}
@@ -1432,8 +1436,8 @@ func lpad(length reflect.Value, pad reflect.Value, value reflect.Value) (reflect
 	switch value.Kind() {
 		case reflect.String:
 			str				:= value.String()
-			paddingRequired	:= l - len(str)
-			if paddingRequired > 0 {
+			paddingRequired	:= l - utf8.RuneCountInString(str)
+			if paddingRequired > 0 && pad.Len() > 0 {
 				padSlice := splitStringEntities(pad.String())
 
 				// Add the runes cyclically, last to first
@@ -1666,7 +1670,7 @@ func now() (time.Time, error) {
 Converts slices, arrays or maps into an HTML ordered list.
 */
 func ol(value reflect.Value) (string, error) {
-	return listHelper(value, "ol")
+	return listHelper(value, "ol", formatValue)
 }
 
 /*
@@ -1908,19 +1912,19 @@ func query(name reflect.Value, value reflect.Value, link reflect.Value) (reflect
 						}
 					}
 				case reflect.Map:
+					// Sorted so that the same link is always produced
+					items := []string{}
 					iter := value.MapRange()
-					i := 0
 					for iter.Next() {
+						key, keyErr := reflectHelperConvertToString(iter.Key())
 						val, err := reflectHelperConvertToString(iter.Value())
-						if err == nil {
-							if i > 0 {
-								replaceValue += "&"
-							}
+						if keyErr == nil && err == nil {
 							encode, _ := urlEncode(reflect.ValueOf(val))
-							replaceValue += name.String() + "[" + iter.Key().String() + "]=" + encode.String()
+							items = append(items, name.String() + "[" + key + "]=" + encode.String())
 						}
-						i++
 					}
+					sort.Strings(items)
+					replaceValue = strings.Join(items, "&")
 				case reflect.Struct:
 					for i := 0; i < value.NumField(); i++ {
 						val, err := reflectHelperConvertToString(value.Field(i))
@@ -1966,24 +1970,22 @@ Generates random numbers
  random(min int, max int) // Returns a random number between `min` and `max`
 */
 func random(values ...int) (int, error) {
-	rand.Seed(time.Now().UnixNano())
-
-	if len(values) < 1 {
-		return rand.Intn(10000), nil
-	} else if len(values) == 1 {
-		return rand.Intn(values[0]), nil
+	min := 0
+	max := 10000
+	if len(values) == 1 {
+		max = values[0]
+	} else if len(values) > 1 {
+		min = values[0]
+		max = values[1]
 	}
 
-	min := values[0]
-	max := values[1]
 	if min > max {
-		min = values[1]
-		max = values[0]
+		min, max = max, min
 	} else if min == max {
 		return min, nil
 	}
 
-	return rand.Intn(max - min) + min, nil
+	return rand.IntN(max - min) + min, nil
 }
 
 /*
@@ -2160,9 +2162,9 @@ func rpad(length reflect.Value, pad reflect.Value, value reflect.Value) (reflect
 	switch value.Kind() {
 		case reflect.String:
 			str				:= value.String()
-			paddingRequired	:= l - len(str)
+			paddingRequired	:= l - utf8.RuneCountInString(str)
 
-			if paddingRequired > 0 {
+			if paddingRequired > 0 && pad.Len() > 0 {
 				padSlice := splitStringEntities(pad.String())
 
 				// Add the runes cyclically, first to last
@@ -2406,7 +2408,8 @@ func substr(offset reflect.Value, length reflect.Value, value reflect.Value) (re
 		return value, err
 	}
 
-	if !reflectHelperIsNumeric(offset) || !offset.IsValid() || offset.Int() < 0 {
+	offset, offsetErr := reflectHelperConvertUnderlying(offset, reflect.Int64)
+	if offsetErr != nil || offset.Int() < 0 {
 		err := logError(sig + " offset must be a positive number")
 		return value, err
 	}
@@ -2421,6 +2424,10 @@ func substr(offset reflect.Value, length reflect.Value, value reflect.Value) (re
 	str, err := reflectHelperConvertToString(value)
 	if err == nil {
 		runes := []rune(str)
+
+		if offset.Int() > int64(len(runes)) {
+			offset = reflect.ValueOf(int64(len(runes)))
+		}
 
 		if length.Int() == 0 {
 			str = string(runes[offset.Int():])
@@ -3104,7 +3111,7 @@ func typeFn(value reflect.Value) (string, error) {
 Converts slices, arrays or maps into an HTML unordered list.
 */
 func ul(value reflect.Value) (string, error) {
-	return listHelper(value, "ul")
+	return listHelper(value, "ul", formatValue)
 }
 
 /*
@@ -3444,10 +3451,10 @@ func yesno(values ...reflect.Value) (string, error) {
 			return no.String(), nil
 		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64, reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, 
 		reflect.Uint64, reflect.Float32, reflect.Float64:
-			if integer, err := reflectHelperConvertToInt(test); err == nil {
-				if integer > 0 {
+			if number, err := reflectHelperConvertToFloat64(test); err == nil {
+				if number > 0 {
 					return yes.String(), nil
-				} else if integer != 0 {
+				} else if number != 0 {
 					return maybe.String(), nil
 				}
 				return no.String(), nil

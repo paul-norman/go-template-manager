@@ -12,8 +12,6 @@ func TestAAParseVariablesSetup(tester  *testing.T) {
 	haltOnErrors		= false
 	haltOnWarnings		= false
 
-	initRegexps()
-
 	testFormatTitle("parseVariables")
 }
 
@@ -37,6 +35,10 @@ func TestGetVariableType(tester *testing.T) {
 		"FALSE": {Type: "bool", Value: false},
 		"truE": {Type: "bool", Value: true},
 		"falsE": {Type: "bool", Value: false},
+		"T": {"string", "T"},
+		"f": {"string", "f"},
+		"Infinity": {"string", "Infinity"},
+		"NaN": {"string", "NaN"},
 		"[slice]": {"slice", nil},
 		"{map}": {"map", nil},
 	}

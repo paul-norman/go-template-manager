@@ -99,6 +99,16 @@ In this case the wrapped content is defined as its own template and the name of 
 
 this will output the wrapped content with all variables known to the template available to it *(of course you may share only the variables that are needed if you wish)*.
 
+The wrapped content may also use everything that is available where the component is used, exactly as if the component wasn't there:
+
+```html
+{{ range $index, $user := .Users }}
+	<Card>{{ $index }}: {{ .Name }} from {{ $.Company }}</Card>
+{{ end }}
+```
+
+If an attribute and a page variable share the same name, the attribute is used. The only exception is within a loop *(like the one above)* where `.` is something other than a map: it remains the current item, so attributes and `.ComponentUuid` aren't available to the wrapped content.
+
 This may also be captured as a variable if preferred:
 
 ```go

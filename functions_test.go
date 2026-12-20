@@ -13,7 +13,6 @@ func TestAAFunctionsSetup(tester  *testing.T) {
 	haltOnErrors		= false
 	haltOnWarnings		= false
 
-	initRegexps()
 	testFormatTitle("functions")
 }
 
@@ -438,6 +437,10 @@ func TestEqual(tester *testing.T) {
 		{ 1, 1, true },
 		{ uint8(1), int64(1), true },
 		{ 1, 1.0, true },
+		{ []int{1, 2}, []int{1, 3}, false },
+		{ []int{1, 2}, []int{1, 2, 3}, false },
+		{ []int{}, []int{}, true },
+		{ []int{1, 2}, [2]int{1, 2}, true },
 		{ 1, 1.000000000001, true },
 		{ "1", 1, false },
 		{ "hello world", "hello world", true },
@@ -516,6 +519,7 @@ func TestFirstOf(tester *testing.T) {
 		{ "", nil },
 		{ 0, nil },
 		{ 0.0, nil },
+		{ 0.4, 0.4 },
 		{ 10, 10 },
 		{ -10, -10 },
 		{ 10.34, 10.34 },
@@ -1090,6 +1094,8 @@ func TestLpad(tester *testing.T) {
 		{ 10, "A", 1, 1 },
 		{ 2, "A", "test", "test" },
 		{ 10, "A", "test", "AAAAAAtest" },
+		{ 5, ".", "héé", "..héé" },
+		{ 10, "", "test", "test" },
 		{ 10, "AB", "test", "ABABABtest" },
 		{ 10, "&amp;", "test", "&amp;&amp;&amp;&amp;&amp;&amp;test" },
 		{ 9, "AB", "test", "BABABtest" },
@@ -1151,10 +1157,11 @@ func TestMktime(tester *testing.T) {
 	testTime = testTime.In(dateLocalTimezone)
 
 	fn := func(t time.Time, _ error) time.Time { return t }
+	isNow := func(t time.Time, _ error) bool { return time.Since(t).Abs() < time.Minute }
 
 	tests := []struct { inputs []any; result any; expected any } {
-		{ []any{}, fn(mktime()), fn(now()) },
-		{ []any{"invalid"}, fn(mktime("invalid")), fn(now()) },
+		{ []any{}, isNow(mktime()), true },
+		{ []any{"invalid"}, isNow(mktime("invalid")), true },
 		{ []any{"2019-04-23T11:30:21+01:00"}, fn(mktime("2019-04-23T11:30:21+01:00")), testTime },
 		{ []any{"ATOM", "2019-04-23T11:30:21+01:00"}, fn(mktime("ATOM", "2019-04-23T11:30:21+01:00")), testTime },
 	}
@@ -1207,12 +1214,10 @@ func TestNl2br(tester *testing.T) {
 }
 
 func TestNow(tester *testing.T) {
-	testTime := time.Now().In(dateLocalTimezone)
-
-	fn := func(t time.Time, _ error) time.Time { return t }
+	isNow := func(t time.Time, _ error) bool { return time.Since(t).Abs() < time.Minute }
 
 	tests := []struct { inputs []any; result any; expected any } {
-		{ []any{}, fn(now()), testTime },
+		{ []any{}, isNow(now()), true },
 	}
 
 	testRunTests("now", tests, tester)
@@ -1399,6 +1404,17 @@ func TestRandom(tester *testing.T) {
 		} else { failed++ }
 	}
 
+	for _, limits := range [][]int{{0}, {5, 5}, {-5}, {5, -5}} {
+		num, err := random(limits...)
+		if err == nil && num >= -5 && num <= 5 {
+			passed++
+		} else { failed++ }
+	}
+
+	if failed > 0 {
+		tester.Errorf("random() produced %d numbers outside of the requested range", failed)
+	}
+
 	testFormatPassFail("random", passed, failed)
 }
 
@@ -1484,6 +1500,8 @@ func TestRpad(tester *testing.T) {
 		{ 10, 1, "test", "test" },
 		{ 10, "A", 1, 1 },
 		{ 10, "A", "test", "testAAAAAA" },
+		{ 5, ".", "héé", "héé.." },
+		{ 10, "", "test", "test" },
 		{ 10, "AA", "test", "testAAAAAA" },
 		{ 10, "&amp;", "test", "test&amp;&amp;&amp;&amp;&amp;&amp;" },
 		{ 9, "AB", "test", "testABABA" },
@@ -1635,6 +1653,10 @@ func TestSubstr(tester *testing.T) {
 		{ 2, 0, "hello world", "llo world" },
 		{ 2, -3, "hello world", "llo wo" },
 		{ 2, 50, "hello world", "llo world" },
+		{ 20, 2, "hello world", "" },
+		{ 20, 0, "hello world", "" },
+		{ 20, -2, "hello world", "" },
+		{ uint8(2), 3, "hello world", "llo" },
 		{ 1, 2, "世界世界世界", "界世" },
 		{ 2, 3, []string{"hello", "world"}, []string{"llo", "rld"} },
 	}
@@ -2340,4 +2362,24 @@ func TestYesNo(tester *testing.T) {
 	}
 	
 	testFormatPassFail("yesno", passed, failed)
+}
+
+func TestDateFormatHelper(tester *testing.T) {
+	tests := []struct { inputs []any; result any; expected any } {}
+	for input, expected := range map[string]string{
+		"Jan 2":		"Jan 2",
+		"3:04pm":		"3:04pm",
+		"3 PM":			"3 PM",
+		"Monday":		"Monday",
+		"15:04":		"15:04",
+		"d/m/Y":		"02/01/2006",
+		"g:iA":			"3:04PM",
+		"%d %B %Y":		"02 January 2006",
+		"RFC1036":		"Mon, 02 Jan 06 15:04:05 -07:00",
+		"MYSQL":		"2006-01-02 15:04:05",
+	} {
+		tests = append(tests, struct { inputs []any; result any; expected any }{ []any{input}, dateFormatHelper(input), expected })
+	}
+
+	testRunTests("dateFormatHelper", tests, tester)
 }

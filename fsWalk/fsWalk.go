@@ -76,6 +76,8 @@ func scanDir(fileSystem http.FileSystem, directory string) ([]string, error) {
 		return nil, err
 	}
 
+	defer dir.Close()
+
 	fileInfos, err := dir.Readdir(-1)
 	if err != nil {
 		return nil, err
