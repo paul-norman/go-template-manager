@@ -1,8 +1,76 @@
 # TemplateManager
 
-Package `templateManager` simplifies the use of Go's standard libraries: `text/template` / `html/template` for use with HTML templates.
+[![Tests](https://github.com/paul-norman/go-template-manager/actions/workflows/test.yml/badge.svg)](https://github.com/paul-norman/go-template-manager/actions/workflows/test.yml)
+[![Go Reference](https://pkg.go.dev/badge/github.com/paul-norman/go-template-manager.svg)](https://pkg.go.dev/github.com/paul-norman/go-template-manager)
 
-It automates the process of choosing which files to group together for parsing (creating bundles), and builds a store of each entry template file complete with all of its dependencies. It also allows simple variables to be globally defined in the templates themselves and the use of simple components.
+**Layouts, components and almost 90 extra functions for Go's standard templates, designed for the people who write the HTML.**
+
+Go's `text/template` and `html/template` packages are fast and reliable, but leave you to work out which files belong together and offer few functions to use inside them. `templateManager` builds on both packages to add:
+
+- **Layouts**: a template chooses its own with `{{ extends "layouts/main.html" }}`, and every file it needs is found for you
+- **Components**: write `<Card Heading="Hello">...</Card>` instead of passing variables between templates
+- **Variables in templates**: set defaults in a layout and override them on any page, without touching any Go
+- **Readable functions**: dates, text, maths, lists and more, with descriptive names and a relaxed attitude to types
+
+## Quick Example
+
+`templates/layouts/main.html`
+```html
+{{ var "Title" }} My Site {{ end }}
+<html>
+	<head><title>{{ .Title }}</title></head>
+	<body>{{ block "content" . }}{{ end }}</body>
+</html>
+```
+
+`templates/components/Card.html`
+```html
+<div class="card">
+	<h2>{{ .Heading }}</h2>
+	{{ render .ComponentContent . }}
+</div>
+```
+
+`templates/home.html`
+```html
+{{ extends "layouts/main.html" }}
+{{ var "Title" }} Our Team {{ end }}
+
+{{ define "content" }}
+	{{ range .People }}
+		<Card Heading="{{ .Name | title }}">
+			Joined {{ .Joined | date "d/m/Y" }}
+		</Card>
+	{{ end }}
+{{ end }}
+```
+
+Parse the templates once, then render any page:
+
+```go
+tm := templateManager.Init("templates", ".html").TemplateEngine("html")
+if err := tm.Parse(); err != nil {
+	log.Fatal(err)
+}
+
+err := tm.Render("home.html", templateManager.Params{"People": people}, w)
+```
+
+The result:
+
+```html
+<html>
+	<head><title>Our Team</title></head>
+	<body>
+		<div class="card">
+			<h2>Ada Lovelace</h2>
+			Joined 01/03/2024
+		</div>
+	</body>
+</html>
+```
+
+It works with the standard library, and there are ready-made packages for [Fiber](https://github.com/paul-norman/go-template-manager-fiber), [Echo](https://github.com/paul-norman/go-template-manager-echo) and [Gin](https://github.com/paul-norman/go-template-manager-gin).
 
 ## Contents
 
