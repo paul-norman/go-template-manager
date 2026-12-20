@@ -31,6 +31,8 @@ func getDefaultFunctions() map[string]any {
 		"add":				add,
 		"bool":				toBool,
 		"capfirst":			capfirst,
+		"capsentence":		capsentence,
+		"chunk":			chunk,
 		"collection":		collection, 
 		"concat":			concat,
 		"contains":			contains,
@@ -45,6 +47,7 @@ func getDefaultFunctions() map[string]any {
 		"dl":				dl,
 		"endswith":			endswith,
 		"equal":			equal,
+		"filesize":			filesize,
 		"first":			first,
 		"firstof":			firstOf,
 		"float":			toFloat,
@@ -70,12 +73,16 @@ func getDefaultFunctions() map[string]any {
 		"lower":			lower,
 		"lpad":				lpad,
 		"ltrim":			ltrim,
+		"max":				maximum,
 		"md5":				md5Fn,
+		"min":				minimum,
 		"mktime":			mktime,
 		"multiply":			multiply,
+		"naturaltime":		naturaltime,
 		"nl2br":			nl2br,
 		"notequal":			notequal,
 		"now":				now, 
+		"numberformat":		numberformat,
 		"ol":				ol,
 		"ordinal":			ordinal,
 		"paragraph":		paragraph,
@@ -85,13 +92,18 @@ func getDefaultFunctions() map[string]any {
 		"random":			random,
 		"regexp":			regexpFindAll,
 		"regexpreplace":	regexpReplaceAll,
+		"repeat":			repeat,
 		"replace":			replaceAll,
+		"reverse":			reverse,
 		"round":			round,
 		"rpad":				rpad,
 		"rtrim":			rtrim,
 		"sha1":				sha1Fn,
 		"sha256":			sha256Fn,
 		"sha512":			sha512Fn,
+		"shuffle":			shuffle,
+		"slugify":			slugify,
+		"sort":				sortFn,
 		"split":			split,
 		"startswith":		startswith,
 		"string":			toString,
@@ -107,6 +119,7 @@ func getDefaultFunctions() map[string]any {
 		"truncate":			truncate,
 		"truncatewords":	truncatewords,
 		"type":				typeFn, 
+		"unique":			unique,
 		"uuid":				uuid.NewString,
 		"ul":				ul,
 		"upper":			upper,
@@ -2682,7 +2695,7 @@ func title(value reflect.Value) (reflect.Value, error) {
 
 	switch value.Kind() {
 		case reflect.String:
-			return reflect.ValueOf(strings.Title(strings.ToLower(value.String()))), nil
+			return reflect.ValueOf(titleHelper(value.String())), nil
 	}
 
 	return recursiveHelper(value, reflect.ValueOf(title))

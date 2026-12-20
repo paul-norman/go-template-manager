@@ -5,6 +5,8 @@ import (
 	"io"
 	TT "text/template"
 	HT "html/template"
+	"reflect"
+	"text/template/parse"
 )
 
 func NewTemplate(typ string, name string) *Template {
@@ -125,4 +127,65 @@ func (t *Template) Type() string {
 		return "html"
 	}
 	return "text"
+}
+
+// The name of the function that is added to the end of every action that outputs a value
+const blankFunction = "blank_if_missing"
+
+/*
+Ensures that missing values output nothing. The `text/template` package always outputs "<no value>" for these if the template's 
+data is a `map[string]any`, regardless of the `missingkey` option. This is the same method that `html/template` uses to escape values.
+*/
+func (t *Template) HideMissingValues() *Template {
+	if t.Type() == "text" {
+		for _, template := range t.text.Templates() {
+			if template.Tree != nil && template.Tree.Root != nil {
+				hideMissingValues(template.Tree.Root)
+			}
+		}
+	}
+	return t
+}
+
+// Adds the `blankFunction` to all actions within `node`
+func hideMissingValues(node parse.Node) {
+	switch typed := node.(type) {
+		case *parse.ListNode:
+			if typed != nil {
+				for _, child := range typed.Nodes {
+					hideMissingValues(child)
+				}
+			}
+		case *parse.IfNode:
+			hideMissingValues(typed.List)
+			hideMissingValues(typed.ElseList)
+		case *parse.RangeNode:
+			hideMissingValues(typed.List)
+			hideMissingValues(typed.ElseList)
+		case *parse.WithNode:
+			hideMissingValues(typed.List)
+			hideMissingValues(typed.ElseList)
+		case *parse.ActionNode:
+			commands := typed.Pipe.Cmds
+			if len(typed.Pipe.Decl) > 0 || len(commands) == 0 {
+				return
+			}
+			// Templates may be visited more than once
+			if last, ok := commands[len(commands) - 1].Args[0].(*parse.IdentifierNode); ok && last.Ident == blankFunction {
+				return
+			}
+			typed.Pipe.Cmds = append(commands, &parse.CommandNode{
+				NodeType:	parse.NodeCommand,
+				Pos:		typed.Pos,
+				Args:		[]parse.Node{ parse.NewIdentifier(blankFunction).SetPos(typed.Pos) },
+			})
+	}
+}
+
+// Replaces missing values with an empty string and leaves everything else as it is
+func blankIfMissing(value reflect.Value) reflect.Value {
+	if !reflectHelperUnpackInterface(value).IsValid() {
+		return reflect.ValueOf("")
+	}
+	return value
 }
